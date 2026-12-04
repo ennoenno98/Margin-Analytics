@@ -224,7 +224,32 @@ git add amazon_ledger && git commit -m "data: ledger refresh" && git push
 ```
 
 It maps fulfilment centres to EU / GB, checks the overlapping days against the
-existing ledger, and appends only the new days.
+existing ledger, and appends only the new days. Days previously estimated from
+Novadata (see below) count as new: the export's rows replace them.
+
+### Without an export — estimate from Novadata's stock history
+
+Novadata keeps a daily FBA stock history per stock region (EU_FBA / UK) and
+SKU, read with the Novadata MCP tool `query_inventory(asOf=…, stockRegions=…)`
+(one call per day and region). `extend_ledger_from_novadata.py` turns that,
+flattened to a CSV (`asOf, region, sku, availableUnits, reservedUnits,
+fcTransferUnits`), into ledger rows:
+
+```bash
+python extend_ledger_from_novadata.py novadata_stock.csv
+```
+
+- **Balance** = available + reserved. On 15–17 Oct 2026 this matched the real
+  ledger to within 0.3 % in GB and 2–4 % in EU.
+- **In transit** = FC transfer.
+- **Shipments** = Novadata units sold. Aug–Oct 2026 shipments matched to within
+  0.5 %.
+- **Receipts** = the day's stock increase plus shipments. Tested on the real
+  ledger, this finds 97 % of restocks.
+
+The rows are tagged `Title = novadata-estimate`, and the dashboard header says
+from which day stock is estimated. The ledger was extended this way from
+18 Oct to 3 Dec 2026.
 
 ### Manual — full-history replacement
 

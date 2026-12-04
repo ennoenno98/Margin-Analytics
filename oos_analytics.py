@@ -282,6 +282,21 @@ def load_ledger(path: Path | None, mtime: float | None = None):
 
 
 @st.cache_data(show_spinner=False)
+def ledger_estimate_start(path: Path | None, mtime: float | None = None):
+    """First ledger day estimated from Novadata's stock history (rows tagged
+    "novadata-estimate" by extend_ledger_from_novadata.py), or None when every
+    day comes from an Amazon Inventory Ledger export."""
+    if path is None:
+        return None
+    t = pd.read_csv(path, usecols=lambda c: c in {"Date", "Title"}, dtype=str)
+    if "Title" not in t.columns:
+        return None
+    d = pd.to_datetime(t.loc[t["Title"].eq("novadata-estimate"), "Date"],
+                       format="%m/%d/%Y", errors="coerce")
+    return d.min() if d.notna().any() else None
+
+
+@st.cache_data(show_spinner=False)
 def load_discontinued(path: Path | None, mtime: float | None = None) -> pd.DataFrame:
     """Product-discontinuation list (a weekly DB pull) → one row per SKU with the
     date it was delisted.
@@ -873,6 +888,10 @@ _today = pd.Timestamp.today().normalize()
 _fresh = f"Sales data through **{asof.date()}**"
 if led_asof is not None:
     _fresh += f" · stock ledger through **{led_asof.date()}**"
+    _est = ledger_estimate_start(ledger_path, m_ledger)
+    if _est is not None:
+        _fresh += (f" (from {_est.date()} estimated from Novadata's daily FBA "
+                   "stock history; a later Amazon ledger export replaces it)")
 st.caption(_fresh)
 _stale = []
 if (_today - asof).days > 3:
@@ -880,7 +899,7 @@ if (_today - asof).days > 3:
                   "runs on the default branch)")
 if led_asof is not None and (_today - led_asof).days > 7:
     _stale.append(f"stock ledger is {(_today - led_asof).days} days old — upload a "
-                  "fresh Inventory Ledger export via add_ledger.py")
+                  "fresh Inventory Ledger export via append_ledger.py")
 if _stale:
     st.warning("⚠️ " + "; ".join(_stale) + ".")
 

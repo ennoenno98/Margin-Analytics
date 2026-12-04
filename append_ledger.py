@@ -12,6 +12,9 @@ needs year-long stock coverage. This script:
 5. appends only the days after the current ledger's last day, writing
    amazon_ledger/inventory_ledger_<last day>.csv.gz and removing the old file.
 
+Days estimated from Novadata (extend_ledger_from_novadata.py, Title
+"novadata-estimate") count as not yet covered: the export's rows replace them.
+
 Usage:
     python append_ledger.py /path/to/inventory-ledger-export.txt
     # then: git add amazon_ledger && git commit -m "data: ledger refresh" && git push
@@ -38,6 +41,7 @@ UK_FC = {"BHX2", "BHX3", "BHX4", "BRS1", "BRS2", "CWL1", "DSA2", "DSA6", "EDI4",
          "NCL2", "STN6", "UKK1", "XBH6", "XBH7", "XHH1", "XLB5", "XLH3", "XLH4"}
 UK_PREFIX = {"BHX", "BRS", "CWL", "DSA", "EDI", "EMA", "EUK", "GLA", "LBA", "LCY",
              "LTN", "MAN", "MME", "NCL", "STN"}
+ESTIMATE_TAG = "novadata-estimate"   # rows written by extend_ledger_from_novadata.py
 COUNTRY_CODES = {"DE", "FR", "IT", "ES", "GB", "IE", "CZ", "PL", "SK", "NL", "BE", "SE", "AT"}
 NUM = ["Ending Warehouse Balance", "In Transit Between Warehouses",
        "Customer Shipments", "Receipts"]
@@ -85,9 +89,13 @@ def main(src: str) -> None:
     led = pd.read_csv(hist_path, dtype=str)
     cols = list(led.columns)
     led["_d"] = pd.to_datetime(led["Date"], format="%m/%d/%Y", errors="coerce")
-    last = led["_d"].max()
+    est = (led["Title"].eq(ESTIMATE_TAG) if "Title" in led.columns
+           else pd.Series(False, index=led.index))
+    last = led.loc[~est, "_d"].max()   # last day backed by a real Amazon export
     print(f"Existing ledger {os.path.basename(hist_path)}: "
-          f"{led['_d'].min().date()} -> {last.date()}")
+          f"{led['_d'].min().date()} -> {led['_d'].max().date()}"
+          + (f" (Amazon data to {last.date()}, Novadata estimates after)"
+             if est.any() else ""))
     print(f"Export: {agg['_d'].min().date()} -> {agg['_d'].max().date()}, "
           f"{agg['MSKU'].nunique()} SKUs")
 
@@ -95,7 +103,7 @@ def main(src: str) -> None:
     ov = sorted(d for d in agg["_d"].unique() if d <= last)
     for d in ov[-3:]:
         a = agg[agg["_d"] == d].groupby("region")["Ending Warehouse Balance"].sum()
-        sel = led[(led["_d"] == d) & (led["Disposition"] == "SELLABLE")]
+        sel = led[(led["_d"] == d) & (led["Disposition"] == "SELLABLE") & ~est]
         e = (pd.to_numeric(sel["Ending Warehouse Balance"], errors="coerce")
              .groupby(np.where(sel["Location"].eq("GB"), "GB", "EU")).sum())
         line = " | ".join(f"{r} {int(a.get(r, 0))} vs {int(e.get(r, 0))}" for r in ("EU", "GB"))
@@ -119,9 +127,16 @@ def main(src: str) -> None:
     for c in ZERO_COLS:
         if c in cols:
             out[c] = "0"
-    merged = pd.concat([led.drop(columns="_d"), out[cols]], ignore_index=True)
-    dest = os.path.join(os.path.dirname(hist_path),
-                        f"inventory_ledger_{add['_d'].max().date()}.csv.gz")
+    replaced = est & led["_d"].isin(set(add["_d"]))
+    if replaced.any():
+        print(f"Replacing {int(replaced.sum()):,} Novadata-estimated rows on "
+              f"{led.loc[replaced, '_d'].nunique()} days with the export's data.")
+    keep = led[~replaced].drop(columns="_d")
+    merged = pd.concat([keep, out[cols]], ignore_index=True)
+    merged = merged.sort_values(
+        "Date", key=lambda s: pd.to_datetime(s, format="%m/%d/%Y"), kind="stable")
+    end = pd.to_datetime(merged["Date"], format="%m/%d/%Y").max().date()
+    dest = os.path.join(os.path.dirname(hist_path), f"inventory_ledger_{end}.csv.gz")
     with gzip.open(dest, "wt", compresslevel=6, newline="") as fh:
         merged.to_csv(fh, index=False)
     if os.path.abspath(dest) != os.path.abspath(hist_path):
